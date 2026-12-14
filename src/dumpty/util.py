@@ -8,6 +8,7 @@ import urllib.request
 from pathlib import Path
 
 from sqlalchemy import literal_column
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.sql import sqltypes
 from sqlalchemy.sql.functions import GenericFunction
 
@@ -64,6 +65,18 @@ def ensure_gcs_shaded_jar(url: str) -> str:
 
 def normalize_str(x: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]", "_", x).lower()
+
+
+# SQL Server errors that clear on their own and are safe to retry:
+# 701/8645/8651 = out of memory / memory grant timeout, 1204 = lock resources exhausted, 1205 = deadlock victim
+_TRANSIENT_MSSQL_ERROR = re.compile(r"\((?:701|8645|8651|1204|1205)\) \(SQL\w+\)")
+
+
+def is_transient_db_error(exc: BaseException) -> bool:
+    """True if *exc* is a database error that is likely to succeed when retried."""
+    if isinstance(exc, DBAPIError):
+        return exc.connection_invalidated or _TRANSIENT_MSSQL_ERROR.search(str(exc.orig)) is not None
+    return False
 
 
 def filter_shuffle(seq: list) -> list:

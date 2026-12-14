@@ -3,21 +3,27 @@
 Run with:  pytest -m integration
 """
 
+from queue import Queue
+from threading import Event
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
 from sqlalchemy import MetaData
 from sqlalchemy import Table
+from sqlalchemy.exc import ProgrammingError
 from tenacity import Retrying
 from tenacity import stop_after_attempt
 
+from dumpty import pipeline as pipeline_module
 from dumpty.config import Config
 from dumpty.config import JdbcConfig
 from dumpty.config import SparkConfig
 from dumpty.config import SqlalchemyConfig
 from dumpty.extract import Extract
 from dumpty.pipeline import Pipeline
+from dumpty.pipeline import QueueWorkerPool
+from dumpty.pipeline import Step
 
 
 TEST_SCHEMA = "dumpty_test"
@@ -212,3 +218,101 @@ class TestUdtRegistration:
         assert result.rows == 1
         assert result.bq_schema is not None
         assert len(result.bq_schema) == 4
+
+
+# ---------------------------------------------------------------------------
+# Retry and shutdown behavior (no container needed)
+# ---------------------------------------------------------------------------
+
+
+def _bare_pipeline(retryer: Retrying) -> Pipeline:
+    pipeline = Pipeline.__new__(Pipeline)
+    pipeline.retryer = retryer
+    pipeline._shut_down = False
+    pipeline._spark_session = MagicMock()
+    return pipeline
+
+
+def _idle_pool(size: int = 1) -> QueueWorkerPool:
+    return QueueWorkerPool(Step(MagicMock(), Queue(), Queue(), Queue()), size)
+
+
+class TestIntrospectRetry:
+    MEMORY_TIMEOUT = ProgrammingError("EXEC sp_spaceused", None, Exception("... (8645) (SQLExecDirectW)"))
+
+    def test_retries_transient_error(self):
+        pipeline = _bare_pipeline(Retrying(stop=stop_after_attempt(3), reraise=True))
+        extract = Extract("t")
+        pipeline.introspect = MagicMock(side_effect=[self.MEMORY_TIMEOUT, self.MEMORY_TIMEOUT, extract])  # type: ignore[method-assign]
+
+        assert pipeline._introspect_with_retry(extract) is extract
+        assert pipeline.introspect.call_count == 3
+
+    def test_does_not_retry_other_errors(self):
+        pipeline = _bare_pipeline(Retrying(stop=stop_after_attempt(3), reraise=True))
+        pipeline.introspect = MagicMock(side_effect=ValueError("boom"))  # type: ignore[method-assign]
+
+        with pytest.raises(ValueError):
+            pipeline._introspect_with_retry(Extract("t"))
+        assert pipeline.introspect.call_count == 1
+
+
+class TestShutdown:
+    def _pipeline(self) -> Pipeline:
+        pipeline = _bare_pipeline(Retrying(stop=stop_after_attempt(1)))
+        pipeline.introspect_workers = _idle_pool()
+        pipeline.extract_workers = _idle_pool()
+        pipeline.load_workers = _idle_pool()
+        return pipeline
+
+    def test_stops_workers_before_spark(self):
+        pipeline = self._pipeline()
+        alive_at_stop = []
+        pipeline._spark_session.stop.side_effect = lambda: alive_at_stop.append(
+            pipeline.introspect_workers.alive_count()
+            + pipeline.extract_workers.alive_count()
+            + pipeline.load_workers.alive_count()
+        )
+
+        pipeline.shutdown()
+
+        assert alive_at_stop == [0]
+        pipeline._spark_session.sparkContext.cancelAllJobs.assert_not_called()
+
+    def test_idempotent(self):
+        pipeline = self._pipeline()
+        pipeline.shutdown()
+        pipeline.shutdown()
+        pipeline._spark_session.stop.assert_called_once()
+
+    def test_cancels_spark_jobs_when_workers_stay_busy(self, monkeypatch):
+        monkeypatch.setattr(pipeline_module, "SHUTDOWN_GRACE_S", 0.2)
+        monkeypatch.setattr(pipeline_module, "SHUTDOWN_CANCEL_WAIT_S", 0.2)
+        pipeline = self._pipeline()
+        release = Event()
+        step = Step(lambda extract: release.wait(5) and extract, Queue(), Queue(), Queue())
+        pipeline.extract_workers = QueueWorkerPool(step, 1)
+        step.in_queue.put(Extract("t"))
+        while not pipeline.extract_workers.busy_count():
+            pass
+
+        try:
+            pipeline.shutdown()
+            pipeline._spark_session.sparkContext.cancelAllJobs.assert_called_once()
+            pipeline._spark_session.stop.assert_called_once()
+        finally:
+            release.set()
+
+    def test_worker_blocked_on_full_queue_exits(self):
+        out_queue: Queue = Queue(1)
+        out_queue.put(Extract("full"))
+        step = Step(lambda extract: extract, Queue(), out_queue, Queue())
+        pool = QueueWorkerPool(step, 1)
+        step.in_queue.put(Extract("t"))
+        while not pool.busy_count():
+            pass
+
+        pool.shutdown()
+        pool.workers[0].join(5)
+
+        assert not pool.workers[0].is_alive()
