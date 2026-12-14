@@ -16,6 +16,7 @@ spark:
     spark.default.parallelism: "{{THREADS}}"
     spark.eventLog.enabled: "false"
     spark.eventLog.dir: "spark_log"
+    # Max attempts per Spark task (default 4). Applied via local[threads,maxFailures], 1 disables retries
     spark.task.maxFailures: "20"
     spark.hadoop.fs.gs.http.max.retry: "20"
     # 2023/05/24 - added cache size to hopefully fix "410 Gone" errors 
@@ -31,7 +32,7 @@ spark:
     spark.hadoop.google.cloud.auth.service.account.enable: "true"
     spark.hadoop.google.cloud.auth.service.account.json.keyfile: "{{CREDENTIALS}}"
     # Explicitly register gs:// FileSystem implementations. Avoids relying on Java
-    # ServiceLoader discovery, which is unreliable in PySpark 4.x. These are set
+    # ServiceLoader discovery, which Hadoop 3.5 (PySpark 4.2+) defaults override. These are set
     # automatically when gcs_connector_jar_url is configured, but if you manage JARs
     # manually (no gcs_connector_jar_url), uncomment and set them here.
     #spark.hadoop.fs.gs.impl: "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystem"

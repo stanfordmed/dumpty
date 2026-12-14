@@ -90,7 +90,7 @@ To write to GCS, Spark needs the [GCS connector shaded JAR](https://github.com/G
 gcs_connector_jar_url: "https://github.com/GoogleCloudDataproc/hadoop-connectors/releases/download/v4.0.3/gcs-connector-4.0.3-shaded.jar"
 ```
 
-The JAR is downloaded once to `~/.cache/dumpty/` and its path is injected into `spark.jars` at startup. To use a different version, change the URL. To manage the JAR yourself (e.g. already listed in `spark.driver.extraClassPath`), omit this field.
+The JAR is downloaded once to `~/.cache/dumpty/` and its path is added to `spark.driver.extraClassPath` at startup. Dumpty also sets `spark.hadoop.fs.gs.impl` and `spark.hadoop.fs.AbstractFileSystem.gs.impl` to the Google connector's classes (unless you set them yourself). This is required with PySpark 4.2+, whose Hadoop 3.5 defaults point `gs://` at the Apache `hadoop-gcp` module that PySpark does not bundle, failing with `ClassNotFoundException: org.apache.hadoop.fs.gs.GoogleHadoopFileSystem`. To use a different version, change the URL. To manage the JAR yourself (e.g. already listed in `spark.driver.extraClassPath`), omit this field and set those two `fs.gs` properties in your Spark properties.
 
 ## Usage
 

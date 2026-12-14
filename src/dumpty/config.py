@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
 
-from dataclass_wizard import YAMLWizard
+from dataclass_wizard.v0 import YAMLWizard
 
 
 @dataclass

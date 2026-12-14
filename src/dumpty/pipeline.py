@@ -7,9 +7,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from math import ceil
 from queue import Empty
+from queue import Full
 from queue import Queue
 from random import uniform
 from threading import Thread
+from time import monotonic
 from time import sleep
 from typing import Any
 
@@ -43,6 +45,7 @@ from sqlalchemy.sql.sqltypes import Numeric
 from sqlalchemy.sql.sqltypes import SmallInteger
 from sqlalchemy.sql.sqltypes import String
 from tenacity import Retrying
+from tenacity import retry_if_exception
 
 from dumpty import logger
 from dumpty.config import Config
@@ -51,7 +54,16 @@ from dumpty.exceptions import ValidationError
 from dumpty.extract import Extract
 from dumpty.gcp import GCP
 from dumpty.util import CountBig
+from dumpty.util import is_transient_db_error
 from dumpty.util import normalize_str
+
+
+# Spark's cluster default; local mode would otherwise allow a single attempt per task
+DEFAULT_TASK_MAX_FAILURES = 4
+# How long shutdown() waits for in-flight work to finish on its own before cancelling Spark jobs
+SHUTDOWN_GRACE_S = 30
+# How long shutdown() waits for workers after cancelling Spark jobs, before stopping Spark regardless
+SHUTDOWN_CANCEL_WAIT_S = 30
 
 
 @dataclass
@@ -84,7 +96,7 @@ class QueueWorker(Thread):
                 extract: Extract = self.step.in_queue.get(timeout=1)
                 try:
                     self.busy = True
-                    self.step.out_queue.put(self.step.func(extract))
+                    self._put(self.step.func(extract))
                 except Exception as ex:
                     try:
                         raise ExtractError(extract) from ex
@@ -97,6 +109,16 @@ class QueueWorker(Thread):
                     self.step.in_queue.task_done()
             except Empty:
                 pass
+
+    def _put(self, item: Extract):
+        # Don't block forever on a full downstream queue once downstream workers have stopped
+        while True:
+            try:
+                self.step.out_queue.put(item, timeout=1)
+                return
+            except Full:
+                if self._shutdown:
+                    return
 
     def shutdown(self):
         self._shutdown = True
@@ -115,6 +137,9 @@ class QueueWorkerPool:
     def shutdown(self):
         for worker in self.workers:
             worker.shutdown()
+
+    def alive_count(self) -> int:
+        return sum(worker.is_alive() for worker in self.workers)
 
 
 class QueueSubmitter(Thread):
@@ -146,6 +171,7 @@ class Pipeline:
         self.config = config
         self.engine = engine
         self.retryer = retryer
+        self._shut_down = False
         self.gcp = GCP()
         self._metadata = MetaData(schema=config.schema)
         self._inspector: Inspector = inspect(engine)
@@ -163,7 +189,9 @@ class Pipeline:
         # Setup ELT steps and queues
         # introspect in differenct ways for mssql and oracle
         if self.engine.dialect.name == "mssql":
-            introspect_step = Step(self.introspect, self.introspect_queue, self.extract_queue, self.error_queue)
+            introspect_step = Step(
+                self._introspect_with_retry, self.introspect_queue, self.extract_queue, self.error_queue
+            )
         else:
             introspect_step = Step(self.introspect_oracle, self.introspect_queue, self.extract_queue, self.error_queue)
 
@@ -201,9 +229,19 @@ class Pipeline:
         if registered:
             logger.debug(f"Registered {registered} SQL Server user-defined types")
 
+    @staticmethod
+    def spark_master(threads: int, properties: dict[str, Any]) -> str:
+        """Spark master URL for local mode.
+
+        Plain ``local[N]`` allows only one attempt per task and silently ignores ``spark.task.maxFailures``,
+        so a transient JDBC or GCS error fails the whole extract. ``local[N,F]`` is required to honor it.
+        """
+        max_failures = int(properties.get("spark.task.maxFailures", DEFAULT_TASK_MAX_FAILURES))
+        return f"local[{threads},{max_failures}]"
+
     def __enter__(self):
         ctx = (
-            SparkSession.builder.master(f"local[{self.config.spark.threads}]")
+            SparkSession.builder.master(self.spark_master(self.config.spark.threads, self.config.spark.properties))
             .appName("Dumpty")
             .config("spark.driver.host", "127.0.0.1")
             .config("spark.driver.bindAddress", "127.0.0.1")
@@ -214,8 +252,7 @@ class Pipeline:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        # sleep(36000)
-        self._spark_session.stop()
+        self.shutdown()
 
     @staticmethod
     def empty_cols(df: DataFrame, table_name: str, drop_cols: str) -> DataFrame:
@@ -286,12 +323,50 @@ class Pipeline:
             schemas.append(schema)
         return schemas
 
+    def _wait_for_workers(self, timeout_s: float) -> bool:
+        """Waits up to :param timeout_s: for all workers to exit, returns True if they did."""
+        pools = (self.introspect_workers, self.extract_workers, self.load_workers)
+        deadline = monotonic() + timeout_s
+        while monotonic() < deadline:
+            if sum(pool.alive_count() for pool in pools) == 0:
+                return True
+            sleep(0.1)
+        return sum(pool.alive_count() for pool in pools) == 0
+
     def shutdown(self):
-        self.introspect_workers.shutdown()
-        self.extract_workers.shutdown()
-        self.load_workers.shutdown()
-        # sleep(36000)
-        self._spark_session.stop()
+        """Stops the workers, then Spark. Idempotent.
+
+        Spark is stopped only after in-flight work has finished or been cancelled, since stopping it under
+        running threads makes them fail with NPEs and can crash the interpreter.
+        """
+        if self._shut_down:
+            return
+
+        try:
+            self._shut_down = True
+            self.introspect_workers.shutdown()
+            self.extract_workers.shutdown()
+            self.load_workers.shutdown()
+
+            if not self._wait_for_workers(SHUTDOWN_GRACE_S):
+                logger.warning("Workers still busy after %ds, cancelling Spark jobs", SHUTDOWN_GRACE_S)
+                try:
+                    self._spark_session.sparkContext.cancelAllJobs()
+                except Exception:
+                    logger.warning("Failed to cancel Spark jobs", exc_info=True)
+                if not self._wait_for_workers(SHUTDOWN_CANCEL_WAIT_S):
+                    logger.warning("Workers still running after cancelling Spark jobs, stopping Spark anyway")
+
+            self._spark_session.stop()
+        except BaseException:
+            # Cleanup didn't complete (eg. Ctrl-C), allow a later shutdown() (eg. from __exit__) to retry
+            self._shut_down = False
+            raise
+
+    def _introspect_with_retry(self, extract: Extract) -> Extract:
+        """Introspection only reads from the database, so transient failures (eg. SQL Server memory grant
+        timeouts) are retried with the configured retryer instead of failing the whole run."""
+        return self.retryer.copy(retry=retry_if_exception(is_transient_db_error))(self.introspect, extract)
 
     def status(self) -> str:
         if self.config.schemaonly:
