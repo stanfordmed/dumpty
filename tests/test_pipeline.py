@@ -279,6 +279,16 @@ class TestShutdown:
         assert alive_at_stop == [0]
         pipeline._spark_session.sparkContext.cancelAllJobs.assert_not_called()
 
+    def test_retryable_after_failed_cleanup(self):
+        pipeline = self._pipeline()
+        pipeline._spark_session.stop.side_effect = [KeyboardInterrupt, None]
+
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.shutdown()
+        pipeline.shutdown()
+
+        assert pipeline._spark_session.stop.call_count == 2
+
     def test_idempotent(self):
         pipeline = self._pipeline()
         pipeline.shutdown()

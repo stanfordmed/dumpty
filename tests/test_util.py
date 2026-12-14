@@ -57,6 +57,10 @@ class TestIsTransientDbError:
         exc = ProgrammingError("EXEC sp_spaceused", None, Exception(self.MEMORY_TIMEOUT))
         assert is_transient_db_error(exc)
 
+    def test_pymssql_native_code_is_transient(self):
+        exc = OperationalError("SELECT 1", None, Exception(1205, b"Transaction was deadlocked"))
+        assert is_transient_db_error(exc)
+
     def test_invalidated_connection_is_transient(self):
         exc = OperationalError("SELECT 1", None, Exception("connection lost"), connection_invalidated=True)
         assert is_transient_db_error(exc)

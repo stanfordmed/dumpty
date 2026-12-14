@@ -335,16 +335,21 @@ class Pipeline:
         self.extract_workers.shutdown()
         self.load_workers.shutdown()
 
-        if not self._wait_for_workers(SHUTDOWN_GRACE_S):
-            logger.warning("Workers still busy after %ds, cancelling Spark jobs", SHUTDOWN_GRACE_S)
-            try:
-                self._spark_session.sparkContext.cancelAllJobs()
-            except Exception:
-                logger.warning("Failed to cancel Spark jobs", exc_info=True)
-            if not self._wait_for_workers(SHUTDOWN_CANCEL_WAIT_S):
-                logger.warning("Workers still running after cancelling Spark jobs, stopping Spark anyway")
+        try:
+            if not self._wait_for_workers(SHUTDOWN_GRACE_S):
+                logger.warning("Workers still busy after %ds, cancelling Spark jobs", SHUTDOWN_GRACE_S)
+                try:
+                    self._spark_session.sparkContext.cancelAllJobs()
+                except Exception:
+                    logger.warning("Failed to cancel Spark jobs", exc_info=True)
+                if not self._wait_for_workers(SHUTDOWN_CANCEL_WAIT_S):
+                    logger.warning("Workers still running after cancelling Spark jobs, stopping Spark anyway")
 
-        self._spark_session.stop()
+            self._spark_session.stop()
+        except BaseException:
+            # Cleanup didn't complete (eg. Ctrl-C), allow a later shutdown() (eg. from __exit__) to retry
+            self._shut_down = False
+            raise
 
     def _introspect_with_retry(self, extract: Extract) -> Extract:
         """Introspection only reads from the database, so transient failures (eg. SQL Server memory grant

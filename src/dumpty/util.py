@@ -69,14 +69,23 @@ def normalize_str(x: str) -> str:
 
 # SQL Server errors that clear on their own and are safe to retry:
 # 701/8645/8651 = out of memory / memory grant timeout, 1204 = lock resources exhausted, 1205 = deadlock victim
-_TRANSIENT_MSSQL_ERROR = re.compile(r"\((?:701|8645|8651|1204|1205)\) \(SQL\w+\)")
+_TRANSIENT_MSSQL_CODES = frozenset({701, 8645, 8651, 1204, 1205})
+# pyodbc puts the native code in the message text, eg. "... (8645) (SQLExecDirectW)"
+_TRANSIENT_MSSQL_ERROR = re.compile(r"\((\d+)\) \(SQL\w+\)")
 
 
 def is_transient_db_error(exc: BaseException) -> bool:
     """True if *exc* is a database error that is likely to succeed when retried."""
-    if isinstance(exc, DBAPIError):
-        return exc.connection_invalidated or _TRANSIENT_MSSQL_ERROR.search(str(exc.orig)) is not None
-    return False
+    if not isinstance(exc, DBAPIError):
+        return False
+    if exc.connection_invalidated:
+        return True
+    # pymssql puts the native code in args[0], pyodbc only in the message
+    args = getattr(exc.orig, "args", ())
+    if args and isinstance(args[0], int) and args[0] in _TRANSIENT_MSSQL_CODES:
+        return True
+    match = _TRANSIENT_MSSQL_ERROR.search(str(exc.orig))
+    return match is not None and int(match.group(1)) in _TRANSIENT_MSSQL_CODES
 
 
 def filter_shuffle(seq: list) -> list:
