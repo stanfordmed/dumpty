@@ -63,6 +63,23 @@ def ensure_gcs_shaded_jar(url: str) -> str:
     return str(jar_path)
 
 
+def configure_gcs_connector(properties: dict, jar_path: str) -> None:
+    """Puts the GCS connector JAR on the driver classpath and registers its gs:// FileSystem classes.
+
+    Hadoop 3.5+ (PySpark 4.2+) ships core-default.xml entries pointing fs.gs.impl at org.apache.hadoop.fs.gs.*
+    (the Apache hadoop-gcp module, which PySpark does not bundle). Those defaults take precedence over the
+    connector's own ServiceLoader registration, so the Google connector classes must be named explicitly.
+    Values already set in *properties* are left alone.
+    """
+    existing_cp = properties.get("spark.driver.extraClassPath", "")
+    cp_entries = [e for e in existing_cp.split(":") if e] if existing_cp else []
+    if jar_path not in cp_entries:
+        cp_entries.append(jar_path)
+    properties["spark.driver.extraClassPath"] = ":".join(cp_entries)
+    properties.setdefault("spark.hadoop.fs.gs.impl", "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystem")
+    properties.setdefault("spark.hadoop.fs.AbstractFileSystem.gs.impl", "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFS")
+
+
 def normalize_str(x: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]", "_", x).lower()
 

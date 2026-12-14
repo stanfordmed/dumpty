@@ -34,6 +34,7 @@ from dumpty.extract import Extract
 from dumpty.extract import ExtractDB
 from dumpty.gcp import GCP
 from dumpty.pipeline import Pipeline
+from dumpty.util import configure_gcs_connector
 from dumpty.util import ensure_gcs_shaded_jar
 from dumpty.util import filter_shuffle
 
@@ -285,11 +286,7 @@ def main(args: list[str] | None = None) -> None:
     # can find the gs:// implementation at JVM startup, before the session is built.
     if config.gcs_connector_jar_url:
         gcs_jar = ensure_gcs_shaded_jar(config.gcs_connector_jar_url)
-        existing_cp = config.spark.properties.get("spark.driver.extraClassPath", "")
-        cp_entries = [e for e in existing_cp.split(":") if e] if existing_cp else []
-        if gcs_jar not in cp_entries:
-            cp_entries.append(gcs_jar)
-        config.spark.properties["spark.driver.extraClassPath"] = ":".join(cp_entries)
+        configure_gcs_connector(config.spark.properties, gcs_jar)
 
     # Create spark logdir if needed
     spark_log_dir = config.spark.properties.get("spark.eventLog.dir")

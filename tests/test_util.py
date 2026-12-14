@@ -6,6 +6,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import ProgrammingError
 
 from dumpty.util import CountBig
+from dumpty.util import configure_gcs_connector
 from dumpty.util import is_transient_db_error
 from dumpty.util import normalize_str
 
@@ -73,3 +74,20 @@ class TestIsTransientDbError:
 
     def test_non_db_error_is_not_transient(self):
         assert not is_transient_db_error(ValueError("(8645) (SQLExecDirectW)"))
+
+
+class TestConfigureGcsConnector:
+    def test_adds_jar_and_registers_filesystem_classes(self):
+        props = {"spark.driver.extraClassPath": "/a.jar"}
+        configure_gcs_connector(props, "/gcs.jar")
+
+        assert props["spark.driver.extraClassPath"] == "/a.jar:/gcs.jar"
+        assert props["spark.hadoop.fs.gs.impl"] == "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystem"
+        assert props["spark.hadoop.fs.AbstractFileSystem.gs.impl"] == "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFS"
+
+    def test_does_not_duplicate_jar_or_override_explicit_settings(self):
+        props = {"spark.driver.extraClassPath": "/gcs.jar", "spark.hadoop.fs.gs.impl": "custom.Impl"}
+        configure_gcs_connector(props, "/gcs.jar")
+
+        assert props["spark.driver.extraClassPath"] == "/gcs.jar"
+        assert props["spark.hadoop.fs.gs.impl"] == "custom.Impl"
