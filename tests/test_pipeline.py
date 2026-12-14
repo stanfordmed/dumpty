@@ -298,6 +298,25 @@ class TestShutdown:
 
         assert pipeline._spark_session.stop.call_count == 2
 
+    def test_retryable_after_interrupt_during_worker_shutdown(self):
+        pipeline = self._pipeline()
+        real_shutdown = pipeline.extract_workers.shutdown
+        calls = []
+
+        def interrupt_once():
+            calls.append(1)
+            if len(calls) == 1:
+                raise KeyboardInterrupt
+            real_shutdown()
+
+        pipeline.extract_workers.shutdown = interrupt_once  # type: ignore[method-assign]
+
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.shutdown()
+        pipeline.shutdown()
+
+        pipeline._spark_session.stop.assert_called_once()
+
     def test_idempotent(self):
         pipeline = self._pipeline()
         pipeline.shutdown()

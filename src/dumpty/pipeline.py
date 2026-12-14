@@ -341,13 +341,13 @@ class Pipeline:
         """
         if self._shut_down:
             return
-        self._shut_down = True
-
-        self.introspect_workers.shutdown()
-        self.extract_workers.shutdown()
-        self.load_workers.shutdown()
 
         try:
+            self._shut_down = True
+            self.introspect_workers.shutdown()
+            self.extract_workers.shutdown()
+            self.load_workers.shutdown()
+
             if not self._wait_for_workers(SHUTDOWN_GRACE_S):
                 logger.warning("Workers still busy after %ds, cancelling Spark jobs", SHUTDOWN_GRACE_S)
                 try:
