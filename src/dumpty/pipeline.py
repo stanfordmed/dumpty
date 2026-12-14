@@ -58,6 +58,8 @@ from dumpty.util import is_transient_db_error
 from dumpty.util import normalize_str
 
 
+# Spark's cluster default; local mode would otherwise allow a single attempt per task
+DEFAULT_TASK_MAX_FAILURES = 4
 # How long shutdown() waits for in-flight work to finish on its own before cancelling Spark jobs
 SHUTDOWN_GRACE_S = 30
 # How long shutdown() waits for workers after cancelling Spark jobs, before stopping Spark regardless
@@ -234,10 +236,8 @@ class Pipeline:
         Plain ``local[N]`` allows only one attempt per task and silently ignores ``spark.task.maxFailures``,
         so a transient JDBC or GCS error fails the whole extract. ``local[N,F]`` is required to honor it.
         """
-        max_failures = properties.get("spark.task.maxFailures")
-        if max_failures is None:
-            return f"local[{threads}]"
-        return f"local[{threads},{int(max_failures)}]"
+        max_failures = int(properties.get("spark.task.maxFailures", DEFAULT_TASK_MAX_FAILURES))
+        return f"local[{threads},{max_failures}]"
 
     def __enter__(self):
         ctx = (

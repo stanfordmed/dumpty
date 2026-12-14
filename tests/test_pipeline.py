@@ -238,8 +238,8 @@ def _idle_pool(size: int = 1) -> QueueWorkerPool:
 
 
 class TestSparkMaster:
-    def test_defaults_to_plain_local(self):
-        assert Pipeline.spark_master(8, {}) == "local[8]"
+    def test_defaults_to_spark_cluster_retry_count(self):
+        assert Pipeline.spark_master(8, {}) == "local[8,4]"
 
     @pytest.mark.parametrize("value", [20, "20"])
     def test_honors_task_max_failures(self, value):
