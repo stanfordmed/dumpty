@@ -237,6 +237,15 @@ def _idle_pool(size: int = 1) -> QueueWorkerPool:
     return QueueWorkerPool(Step(MagicMock(), Queue(), Queue(), Queue()), size)
 
 
+class TestSparkMaster:
+    def test_defaults_to_plain_local(self):
+        assert Pipeline.spark_master(8, {}) == "local[8]"
+
+    @pytest.mark.parametrize("value", [20, "20"])
+    def test_honors_task_max_failures(self, value):
+        assert Pipeline.spark_master(8, {"spark.task.maxFailures": value}) == "local[8,20]"
+
+
 class TestIntrospectRetry:
     MEMORY_TIMEOUT = ProgrammingError("EXEC sp_spaceused", None, Exception("... (8645) (SQLExecDirectW)"))
 

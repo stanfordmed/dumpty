@@ -227,9 +227,21 @@ class Pipeline:
         if registered:
             logger.debug(f"Registered {registered} SQL Server user-defined types")
 
+    @staticmethod
+    def spark_master(threads: int, properties: dict[str, Any]) -> str:
+        """Spark master URL for local mode.
+
+        Plain ``local[N]`` allows only one attempt per task and silently ignores ``spark.task.maxFailures``,
+        so a transient JDBC or GCS error fails the whole extract. ``local[N,F]`` is required to honor it.
+        """
+        max_failures = properties.get("spark.task.maxFailures")
+        if max_failures is None:
+            return f"local[{threads}]"
+        return f"local[{threads},{int(max_failures)}]"
+
     def __enter__(self):
         ctx = (
-            SparkSession.builder.master(f"local[{self.config.spark.threads}]")
+            SparkSession.builder.master(self.spark_master(self.config.spark.threads, self.config.spark.properties))
             .appName("Dumpty")
             .config("spark.driver.host", "127.0.0.1")
             .config("spark.driver.bindAddress", "127.0.0.1")
